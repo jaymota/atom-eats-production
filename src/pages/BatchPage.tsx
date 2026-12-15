@@ -15,7 +15,7 @@ import {
 } from '../lib/batches'
 import { countsChanged } from '../lib/counts'
 import { istDateTime, canPlan } from '../lib/format'
-import { addMakerPrompt, useMakers, type Maker } from '../lib/makers'
+import { addMakerPrompt, comesPacked, useMakers, type Maker } from '../lib/makers'
 import { sizeText } from '../lib/products'
 import { supabase } from '../lib/supabase'
 import { useWorkers, type Worker } from '../lib/workers'
@@ -248,7 +248,8 @@ function Make({ b, workers, busy, onSave, onCancel }: { b: Batch; workers: Worke
 function Receive({ b, busy, onPacked, onBulk, onCancel }: {
   b: Batch; busy: boolean; onPacked: (a: Record<string, unknown>) => void; onBulk: (a: Record<string, unknown>) => void; onCancel: () => void
 }) {
-  const [how, setHow] = useState<'packed' | 'bulk'>('packed')
+  const usuallyPacked = comesPacked(b.product)
+  const [how, setHow] = useState<'packed' | 'bulk'>(usuallyPacked ? 'packed' : 'bulk')
   const [units, setUnits] = useState(b.units_planned ? String(b.units_planned) : '')
   const [kg, setKg] = useState('')
   const [date, setDate] = useState(todayIST())
@@ -265,6 +266,7 @@ function Receive({ b, busy, onPacked, onBulk, onCancel }: {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (how === 'packed') {
+      if (!usuallyPacked && !confirm(`${b.product.name} usually comes in bulk. Did it really come packed?`)) return
       const se = await saveShelf(b, shelf)
       if (se) return setErr(se)
       const n = Number(units)

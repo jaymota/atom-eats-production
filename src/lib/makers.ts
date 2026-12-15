@@ -36,3 +36,7 @@ export function likelyMakers(category: string | null, makers: Maker[]): Maker[] 
   const want = /chips|truffle|potato/.test(c) ? ['a1 wafers', 'mota'] : /cracker|nacho/.test(c) ? ['blueberry'] : /choco/.test(c) ? ['mom'] : []
   return makers.filter((m) => want.some((w) => m.name.toLowerCase().includes(w)))
 }
+
+/** Only chips (craft and truffle) come back from a manufacturer already packed; everything else
+ *  comes in bulk and is filled here (Jay, 15 Dec). */
+export const comesPacked = (p: { name: string }) => /\bchips\b/i.test(p.name)
