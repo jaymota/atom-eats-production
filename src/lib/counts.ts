@@ -1,4 +1,5 @@
 // Numbers for the menu badges: batches to do today (incl. late) and products to check.
+import { BELOW_ZERO } from './materials'
 import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { FLOOR_STAGES, todayIST } from './batches'
@@ -11,7 +12,7 @@ async function loadCounts(): Promise<Counts> {
     supabase.from('batches').select('id', { count: 'exact', head: true }).in('stage', FLOOR_STAGES).lte('planned_date', todayIST()),
     supabase.from('products').select('id', { count: 'exact', head: true }).eq('live', true).or('needs_check.neq.{},shelf_life_months.is.null'),
     supabase.from('transfers').select('id', { count: 'exact', head: true }).or('status.eq.sent,and(has_difference.eq.true,signed_off_at.is.null)'),
-    supabase.from('mat_stock').select('item_id', { count: 'exact', head: true }).lt('qty', 0),
+    supabase.from('mat_stock').select('item_id', { count: 'exact', head: true }).lt('qty', BELOW_ZERO),
     supabase.rpc('pending_counts'),
   ])
   const p = ((e.data ?? []) as { late: number; missing: number }[])[0]

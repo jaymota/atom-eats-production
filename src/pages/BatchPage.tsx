@@ -165,7 +165,7 @@ export default function BatchPage() {
         </div>
       )}
 
-      {me?.role !== 'warehouse' && <BatchMaterials key={`${b.id}-${b.stage}-${b.outputs.length}`} batchId={b.id} makerId={b.manufacturer_id} units={done} />}
+      {me?.role !== 'warehouse' && <BatchMaterials key={`${b.id}-${b.stage}-${b.outputs.length}`} batchId={b.id} makerId={b.manufacturer_id} units={done} received={b.stage !== 'planned' && b.stage !== 'cancelled'} />}
 
       <div className="space-y-2">
         <h3 className="text-sm font-semibold text-stone-500">History</h3>
@@ -284,6 +284,7 @@ function Receive({ b, busy, onPacked, onBulk, onCancel }: {
             </button>
           ))}
         </div>
+        <p className="text-sm font-semibold text-stone-600">{how === 'packed' ? 'Pouches come off the manufacturer\'s stock' : 'We fill it. Pouches come off Gala 17'}</p>
         {how === 'packed' && <LabelInfo b={b} date={date} shelf={shelf} setShelf={setShelf} />}
         <ErrorBox>{err}</ErrorBox>
         <div className="grid gap-3 sm:grid-cols-2">

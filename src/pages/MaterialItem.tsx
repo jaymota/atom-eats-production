@@ -8,7 +8,7 @@ import { useAuth } from '../lib/auth'
 import { dayLabel, why } from '../lib/batches'
 import { countsChanged } from '../lib/counts'
 import { isAdmin } from '../lib/format'
-import { KIND_NAMES, MOVE_NAMES, boxesText, fmtQty, mainPlace, num, rupees, stockOf, useMaterials } from '../lib/materials'
+import { BELOW_ZERO, KIND_NAMES, MOVE_NAMES, boxesText, fmtQty, mainPlace, num, rupees, stockOf, useMaterials } from '../lib/materials'
 import { supabase } from '../lib/supabase'
 import ItemForm from './materials/ItemForm'
 
@@ -78,7 +78,7 @@ export default function MaterialItem() {
         <div className={`text-3xl font-bold ${total < 0 ? 'text-red-700' : 'text-ae-blue'}`}>{fmtQty(total, it.unit)} <span className="text-base font-normal text-stone-500">{it.box_size && total > 0 ? boxesText(total, it) : ''}</span></div>
         {parts.length > 0 && (
           <div className="flex flex-wrap gap-2 text-sm">
-            {parts.map((s) => <span key={s.place_id} className={`rounded-full px-3 py-1 ${s.qty < 0 ? 'bg-red-100 text-red-800' : 'bg-stone-100'}`}>{placeName[s.place_id]} <b>{fmtQty(s.qty, it.unit)}</b></span>)}
+            {parts.map((s) => <span key={s.place_id} className={`rounded-full px-3 py-1 ${s.qty < 0 ? 'bg-red-100 text-red-800' : 'bg-stone-100'}`}>{placeName[s.place_id]} <b>{fmtQty(s.qty, it.unit)}</b>{s.qty < BELOW_ZERO && places.some((p) => p.id === s.place_id && p.kind === 'maker') && ' · Transfer not recorded'}</span>)}
           </div>
         )}
         <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">

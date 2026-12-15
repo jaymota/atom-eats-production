@@ -12,7 +12,7 @@ import { CloseAtMaker } from '../pages/materials/MoveTab'
 
 interface Move { id: number; qty: number; kind: string; item: { id: string; name: string; unit: string; pouches_per_kg: number | null } }
 
-export default function BatchMaterials({ batchId, makerId, units }: { batchId: string; makerId: string | null; units: number }) {
+export default function BatchMaterials({ batchId, makerId, units, received }: { batchId: string; makerId: string | null; units: number; received: boolean }) {
   const { me } = useAuth()
   const [moves, setMoves] = useState<Move[] | null>(null)
   const [closing, setClosing] = useState(false)
@@ -34,17 +34,19 @@ export default function BatchMaterials({ batchId, makerId, units }: { batchId: s
     const r = rows.get(k)
     rows.set(k, r ? { ...r, qty: Number(r.qty) + Number(m.qty) } : { ...m, qty: Number(m.qty) })
   }
-  const rolls = [...rows.values()].filter((m) => m.kind === 'used_maker' && m.item.pouches_per_kg && m.qty < 0)
+  // Roll loss at a manufacturer: automatic usage plus the closing-stock difference, once that's recorded.
+  const rolls = [...rows.values()].filter((m) => m.kind === 'used_maker' && m.item.pouches_per_kg)
+    .map((m) => ({ ...m, qty: m.qty + (rows.get(`used_fill|${m.item.id}`)?.qty ?? 0) })).filter((m) => m.qty < 0)
 
   return (
     <Card className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-bold text-ae-blue">Materials used</h3>
-        {makerPlace && canPlan(me?.role) && !closing && (
+        {makerPlace && received && canPlan(me?.role) && !closing && (
           <Button tone="plain" className="min-h-10 px-3 text-sm" onClick={() => setClosing(true)}>Closing stock at {makerPlace.name}</Button>
         )}
       </div>
-      {!moves.length && !closing && <p className="text-sm text-stone-500">Nothing recorded yet. After stock comes back, record what's left at {makerPlace?.name}.</p>}
+      {!moves.length && !closing && <p className="text-sm text-stone-500">{received ? 'Nothing recorded.' : `Comes off ${makerPlace?.name} stock when received.`}</p>}
       {rows.size > 0 && (
         <ul className="divide-y divide-stone-100 text-sm">
           {[...rows.values()].map((m) => (

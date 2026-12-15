@@ -31,8 +31,11 @@ export const KIND_NAMES: Record<Kind, string> = { RM: 'Raw materials', PM: 'Pack
 
 export const MOVE_NAMES: Record<string, string> = {
   opening: 'Opening stock', in: 'Received', used_make: 'Used in making', used_fill: 'Used in filling',
-  used_maker: 'Used at manufacturer', sent: 'Moved', adjust: 'Correction', count: 'Count difference',
+  used_maker: 'Closing stock difference', sent: 'Moved', adjust: 'Correction', count: 'Count difference',
 }
+
+/** Below this counts as below zero. A few grams of rounding is ignored. */
+export const BELOW_ZERO = -0.01
 
 const round = (n: number, d = 3) => Math.round(n * 10 ** d) / 10 ** d
 

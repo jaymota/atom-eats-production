@@ -7,7 +7,7 @@ import { Button, Card, Input, Select } from '../components/ui'
 import { useAuth } from '../lib/auth'
 import { isAdmin } from '../lib/format'
 import {
-  KIND_NAMES, boxesText, fmtQty, matches, stockOf, useMaterials, type Kind, type MatItem, type Place, type StockLine,
+  BELOW_ZERO, KIND_NAMES, boxesText, fmtQty, matches, stockOf, useMaterials, type Kind, type MatItem, type Place, type StockLine,
 } from '../lib/materials'
 import CountTab from './materials/CountTab'
 import LossTab from './materials/LossTab'
@@ -65,11 +65,13 @@ export default function Materials() {
   )
 }
 
-/** Red box: every item below zero, at any place. Also used on Home. */
+/** Red box: every item below zero, at any place. At a manufacturer that means more was used than
+ *  was ever sent there, so a transfer is missing. Also used on Home. */
 export function NegativeBox({ items, places, stock }: { items: MatItem[]; places: Place[]; stock: StockLine[] }) {
   const byId = Object.fromEntries(items.map((i) => [i.id, i]))
   const placeName = Object.fromEntries(places.map((p) => [p.id, p.name]))
-  const neg = stock.filter((s) => s.qty < -0.0005 && byId[s.item_id])
+  const makers = new Set(places.filter((p) => p.kind === 'maker').map((p) => p.id))
+  const neg = stock.filter((s) => s.qty < BELOW_ZERO && byId[s.item_id])
   if (!neg.length) return null
   return (
     <div className="rounded-xl border-2 border-red-600 bg-red-50 p-4">
@@ -77,7 +79,10 @@ export function NegativeBox({ items, places, stock }: { items: MatItem[]; places
       <ul className="mt-2 space-y-1 text-sm">
         {neg.map((s) => (
           <li key={s.item_id + s.place_id} className="flex justify-between gap-3">
-            <Link to={`/material/${s.item_id}`} className="font-semibold text-red-900 underline">{byId[s.item_id].name}</Link>
+            <span>
+              <Link to={`/material/${s.item_id}`} className="font-semibold text-red-900 underline">{byId[s.item_id].name}</Link>
+              {makers.has(s.place_id) && <span className="ml-2 whitespace-nowrap rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white">Transfer not recorded</span>}
+            </span>
             <span className="whitespace-nowrap font-bold text-red-800">{fmtQty(s.qty, byId[s.item_id].unit)} · {placeName[s.place_id]}</span>
           </li>
         ))}

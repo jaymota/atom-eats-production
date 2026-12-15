@@ -1,5 +1,6 @@
 // Move materials between places (e.g. send seasoning and pouches to a manufacturer, or bring them
-// back), and record the closing stock at a manufacturer after a production: used = there − left.
+// back), and record the closing stock at a manufacturer. Usage there comes off by itself when a
+// batch is received, so closing stock only corrects the difference.
 import { useEffect, useState, type FormEvent } from 'react'
 import ItemPicker from '../../components/ItemPicker'
 import { Button, Card, ErrorBox, Field, Input, OkBox, Select } from '../../components/ui'
@@ -110,7 +111,7 @@ export function CloseAtMaker({ items, places, stock, onDone, placeId, batchId }:
   useEffect(() => {
     if (!pl?.manufacturer_id || batchId) return
     supabase.from('batches').select('id, batch_no, planned_date, product:products(name)').eq('manufacturer_id', pl.manufacturer_id)
-      .neq('stage', 'cancelled').order('planned_date', { ascending: false }).limit(20)
+      .not('stage', 'in', '(planned,cancelled)').order('planned_date', { ascending: false }).limit(20)
       .then(({ data }) => setBatches((data ?? []) as unknown as MakerBatch[]))
   }, [pl?.manufacturer_id, batchId])
 
@@ -145,6 +146,7 @@ export function CloseAtMaker({ items, places, stock, onDone, placeId, batchId }:
           </Field>}
           <Field label="Date"><Input type="date" value={date} max={todayIST()} onChange={(e) => setDate(e.target.value)} /></Field>
         </div>
+        <p className="text-sm font-semibold text-amber-800">Mark batches received first. Enter what's left, not what was used.</p>
         {!there.length && <p className="text-sm text-stone-600">Nothing at {pl?.name}. Send materials there first, or add an item below.</p>}
         {there.length > 0 && (
           <ul className="divide-y divide-stone-100 rounded-lg border border-stone-200">
@@ -156,8 +158,7 @@ export function CloseAtMaker({ items, places, stock, onDone, placeId, batchId }:
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold">{i.name}</div>
                     <div className="text-xs text-stone-500">
-                      There: {fmtQty(has, i.unit)}{l != null && ` · used ${fmtQty(has - l, i.unit)}`}
-                      {l != null && i.pouches_per_kg && ` ≈ ${Math.round((has - l) * Number(i.pouches_per_kg))} pouches`}
+                      There: {fmtQty(has, i.unit)}{l != null && ` · difference ${l > has ? '+' : ''}${fmtQty(l - has, i.unit)}`}
                     </div>
                   </div>
                   <Input value={left[i.id] ?? ''} onChange={(e) => setLeft({ ...left, [i.id]: e.target.value.replace(/[^\d.]/g, '') })}
