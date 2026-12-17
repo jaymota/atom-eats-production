@@ -15,7 +15,7 @@ import {
 } from '../lib/batches'
 import { countsChanged } from '../lib/counts'
 import { istDateTime, canPlan } from '../lib/format'
-import { addMakerPrompt, comesPacked, useMakers, type Maker } from '../lib/makers'
+import { addMakerPrompt, useMakers, type Maker } from '../lib/makers'
 import { CANCEL_NAMES, minutesOf, type CancelCode } from '../lib/report'
 import { sizeText } from '../lib/products'
 import { supabase } from '../lib/supabase'
@@ -135,7 +135,7 @@ export default function BatchPage() {
       {mode === 'keep' && <Reason label={`Keep ${fmtKg(left)} in bulk stock? Note (optional)`} optional busy={busy}
         onSave={(r) => run('keep_in_bulk', { p_id: b.id, p_note: r || null })} onCancel={() => setMode('')} />}
       {mode === 'edit' && <Edit b={b} makers={makers} busy={busy} onSave={(a) => run('edit_batch', { p_id: b.id, ...a })} onCancel={() => setMode('')} />}
-      {mode === 'cancel' && <CancelForm busy={busy} onSave={(code, r) => run('cancel_batch', { p_id: b.id, p_code: code, p_reason: r })} onCancel={() => setMode('')} />}
+      {mode === 'cancel' && <CancelForm packs={done} busy={busy} onSave={(code, r) => run('cancel_batch', { p_id: b.id, p_code: code, p_reason: r })} onCancel={() => setMode('')} />}
       {mode === 'reopen' && <Reason label="Why reopen?" busy={busy} onSave={(r) => run('reopen_batch', { p_id: b.id, p_reason: r })} onCancel={() => setMode('')} />}
 
       {b.outputs.length > 0 && (
@@ -247,8 +247,8 @@ function Make({ b, workers, busy, onSave, onCancel }: { b: Batch; workers: Worke
 function Receive({ b, busy, onPacked, onBulk, onCancel }: {
   b: Batch; busy: boolean; onPacked: (a: Record<string, unknown>) => void; onBulk: (a: Record<string, unknown>) => void; onCancel: () => void
 }) {
-  const usuallyPacked = comesPacked(b.product)
-  const [how, setHow] = useState<'packed' | 'bulk'>(usuallyPacked ? 'packed' : 'bulk')
+  // Either can happen for any product, so the team always chooses.
+  const [how, setHow] = useState<'packed' | 'bulk' | null>(null)
   const [units, setUnits] = useState(b.units_planned ? String(b.units_planned) : '')
   const [kg, setKg] = useState('')
   const [date, setDate] = useState(todayIST())
@@ -265,7 +265,6 @@ function Receive({ b, busy, onPacked, onBulk, onCancel }: {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     if (how === 'packed') {
-      if (!usuallyPacked && !confirm(`${b.product.name} usually comes in bulk. Did it really come packed?`)) return
       const se = await saveShelf(b, shelf)
       if (se) return setErr(se)
       const n = Number(units)
@@ -278,13 +277,19 @@ function Receive({ b, busy, onPacked, onBulk, onCancel }: {
   return (
     <Card>
       <form onSubmit={submit} className="space-y-4">
-        <div className="flex rounded-lg border border-stone-300 bg-white p-1 text-sm font-semibold">
-          {(['packed', 'bulk'] as const).map((k) => (
-            <button key={k} type="button" onClick={() => setHow(k)} className={`flex-1 rounded-md px-3 py-2 ${how === k ? 'bg-ae-blue text-ae-cream' : 'text-stone-600'}`}>
-              {k === 'packed' ? 'Received packed' : 'Received in bulk'}
-            </button>
-          ))}
+        <div>
+          <div className="mb-1 text-sm font-semibold text-stone-700">How did it come? *</div>
+          <div className="grid grid-cols-2 gap-2">
+            {(['packed', 'bulk'] as const).map((k) => (
+              <button key={k} type="button" aria-pressed={how === k} onClick={() => setHow(k)}
+                className={`min-h-14 rounded-lg border px-3 font-semibold ${how === k ? 'border-ae-blue bg-ae-blue text-ae-cream' : 'border-stone-300 bg-white text-stone-700'}`}>
+                {k === 'packed' ? 'Packed' : 'In bulk'}
+              </button>
+            ))}
+          </div>
         </div>
+        {!how && <Button tone="plain" onClick={onCancel}>Cancel</Button>}
+        {how && <>
         <p className="text-sm font-semibold text-stone-600">{how === 'packed' ? 'Pouches come off the manufacturer\'s stock' : 'We fill it. Pouches come off Gala 17'}</p>
         {how === 'packed' && <LabelInfo b={b} date={date} shelf={shelf} setShelf={setShelf} />}
         <ErrorBox>{err}</ErrorBox>
@@ -323,6 +328,7 @@ function Receive({ b, busy, onPacked, onBulk, onCancel }: {
           </Button>
           <Button tone="plain" onClick={onCancel}>Cancel</Button>
         </div>
+        </>}
       </form>
     </Card>
   )
@@ -533,7 +539,7 @@ function Edit({ b, makers, busy, onSave, onCancel }: { b: Batch; makers: Maker[]
 }
 
 /** Cancel with a reason from a list, so the report can tell entry mistakes from lost production. */
-function CancelForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (code: CancelCode, reason: string) => void; onCancel: () => void }) {
+function CancelForm({ packs, busy, onSave, onCancel }: { packs: number; busy: boolean; onSave: (code: CancelCode, reason: string) => void; onCancel: () => void }) {
   const [code, setCode] = useState<CancelCode | ''>('')
   const [note, setNote] = useState('')
   const ok = code && (code !== 'other' || note.trim())
@@ -548,6 +554,7 @@ function CancelForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (code: 
           ))}
         </div>
         <Field label={code === 'other' ? 'Note *' : 'Note'}><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        {packs > 0 && <p className="text-sm font-semibold text-red-700">{fmtN(packs)} packs will come off stock</p>}
         <div className="flex gap-2">
           <Button type="submit" tone="danger" disabled={busy || !ok}>Cancel batch</Button>
           <Button tone="plain" onClick={onCancel}>Back</Button>
