@@ -53,6 +53,9 @@ export interface Output {
   created_at: string
   grammage_g: number | null
   pack_type: PackType | null
+  start_time: string | null
+  end_time: string | null
+  break_min: number | null
 }
 
 export interface Batch {

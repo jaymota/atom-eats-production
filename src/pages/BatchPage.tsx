@@ -16,6 +16,7 @@ import {
 import { countsChanged } from '../lib/counts'
 import { istDateTime, canPlan } from '../lib/format'
 import { addMakerPrompt, comesPacked, useMakers, type Maker } from '../lib/makers'
+import { CANCEL_NAMES, minutesOf, type CancelCode } from '../lib/report'
 import { sizeText } from '../lib/products'
 import { supabase } from '../lib/supabase'
 import { useWorkers, type Worker } from '../lib/workers'
@@ -134,10 +135,8 @@ export default function BatchPage() {
       {mode === 'keep' && <Reason label={`Keep ${fmtKg(left)} in bulk stock? Note (optional)`} optional busy={busy}
         onSave={(r) => run('keep_in_bulk', { p_id: b.id, p_note: r || null })} onCancel={() => setMode('')} />}
       {mode === 'edit' && <Edit b={b} makers={makers} busy={busy} onSave={(a) => run('edit_batch', { p_id: b.id, ...a })} onCancel={() => setMode('')} />}
-      {(mode === 'cancel' || mode === 'reopen') && (
-        <Reason label={mode === 'cancel' ? 'Why cancel?' : 'Why reopen?'} busy={busy} danger={mode === 'cancel'}
-          onSave={(r) => run(mode === 'cancel' ? 'cancel_batch' : 'reopen_batch', { p_id: b.id, p_reason: r })} onCancel={() => setMode('')} />
-      )}
+      {mode === 'cancel' && <CancelForm busy={busy} onSave={(code, r) => run('cancel_batch', { p_id: b.id, p_code: code, p_reason: r })} onCancel={() => setMode('')} />}
+      {mode === 'reopen' && <Reason label="Why reopen?" busy={busy} onSave={(r) => run('reopen_batch', { p_id: b.id, p_reason: r })} onCancel={() => setMode('')} />}
 
       {b.outputs.length > 0 && (
         <div className="space-y-2">
@@ -149,7 +148,7 @@ export default function BatchPage() {
                   <div>
                     <span className="font-semibold">{dayLabel(o.made_on)}</span> · <b>{fmtN(o.units)} × {sizeText(Number(o.grammage_g ?? b.grammage_g ?? 0))}</b> · {fmtKg(o.output_kg)}
                     {o.input_kg != null && <> · in {fmtKg(o.input_kg)}</>}
-                    {o.packed_by && <div className="text-xs text-stone-500">{o.packed_by}</div>}
+                    {o.packed_by && <div className="text-xs text-stone-500">{o.packed_by}{o.start_time && o.end_time && ` · ${o.start_time.slice(0, 5)}–${o.end_time.slice(0, 5)}${o.break_min ? ` (break ${o.break_min} min)` : ''}`}</div>}
                     {o.note && <div className="text-xs text-stone-500">{o.note}</div>}
                   </div>
                   {admin && (
@@ -371,6 +370,10 @@ function Fill({ b, workers, busy, onSave, onCancel }: { b: Batch; workers: Worke
   const [note, setNote] = useState('')
   const [more, setMore] = useState(false)
   const [input, setInput] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [rest, setRest] = useState('')
+  const mins = minutesOf({ start_time: from, end_time: to, break_min: Number(rest) || 0 })
   const [shelf, setShelf] = useState('')
   const [err, setErr] = useState('')
 
@@ -391,6 +394,7 @@ function Fill({ b, workers, busy, onSave, onCancel }: { b: Batch; workers: Worke
     onSave({
       p_date: date, p_lines: lines.filter((l) => Number(l.units) > 0).map((l) => ({ grams: Number(l.grams), units: Math.round(Number(l.units)) })),
       p_to_bulk_kg: bulkKg, p_workers: team, p_note: note || null, p_more: more, p_input_kg: fromKg == null && input ? Number(input) : null,
+      p_start: from || null, p_end: to || null, p_break_min: Number(rest) || null,
     })
   }
 
@@ -435,14 +439,26 @@ function Fill({ b, workers, busy, onSave, onCancel }: { b: Batch; workers: Worke
             ? <span className="text-red-700"> · loss {fmtKg(leftover)}{fromKg ? ` (${((leftover / fromKg) * 100).toFixed(1)}%)` : ''}</span>
             : <span className="text-amber-800"> · {fmtKg(-leftover)} more than made</span>)}
         </p>
-        <TeamPicker workers={workers} team={team} setTeam={setTeam} label="Filled by *" />
+        <TeamPicker workers={workers} team={team} setTeam={setTeam} label="Filled by * (tick everyone)" />
         {!team.length && <p className="text-sm font-semibold text-red-700">Choose who filled it</p>}
+        {units > 0 && (
+          <div className="space-y-1">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+              <Field label="Start *"><Input type="time" value={from} onChange={(e) => setFrom(e.target.value)} required /></Field>
+              <Field label="End *"><Input type="time" value={to} onChange={(e) => setTo(e.target.value)} required /></Field>
+              <Field label="Break (min)"><Input value={rest} onChange={(e) => setRest(e.target.value.replace(/\D/g, ''))} inputMode="numeric" placeholder="0" /></Field>
+            </div>
+            {from && to && (mins
+              ? team.length > 0 && <p className="text-sm font-semibold text-stone-700">{fmtN(Math.round(units / team.length / (mins / 60)))} units per person per hour</p>
+              : <p className="text-sm font-semibold text-red-700">Check the times</p>)}
+          </div>
+        )}
         <Field label="Note"><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
         <label className="flex items-center gap-3 text-base font-semibold text-stone-800">
           <input type="checkbox" className="h-6 w-6" checked={more} onChange={(e) => setMore(e.target.checked)} /> More to fill later
         </label>
         <div className="flex gap-2">
-          <Button type="submit" className="flex-1" disabled={busy || (units === 0 && bulkKg === 0) || !team.length || (fromKg == null && !(Number(input) > 0))}>{busy ? 'Saving…' : more ? 'Save, keep open' : 'Filling done'}</Button>
+          <Button type="submit" className="flex-1" disabled={busy || (units === 0 && bulkKg === 0) || !team.length || (units > 0 && !mins) || (fromKg == null && !(Number(input) > 0))}>{busy ? 'Saving…' : more ? 'Save, keep open' : 'Filling done'}</Button>
           <Button tone="plain" onClick={onCancel}>Cancel</Button>
         </div>
       </form>
@@ -516,14 +532,39 @@ function Edit({ b, makers, busy, onSave, onCancel }: { b: Batch; makers: Maker[]
   )
 }
 
-function Reason({ label, busy, danger, optional, onSave, onCancel }: { label: string; busy: boolean; danger?: boolean; optional?: boolean; onSave: (r: string) => void; onCancel: () => void }) {
+/** Cancel with a reason from a list, so the report can tell entry mistakes from lost production. */
+function CancelForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (code: CancelCode, reason: string) => void; onCancel: () => void }) {
+  const [code, setCode] = useState<CancelCode | ''>('')
+  const [note, setNote] = useState('')
+  const ok = code && (code !== 'other' || note.trim())
+  return (
+    <Card>
+      <form onSubmit={(e) => { e.preventDefault(); if (ok) onSave(code, [CANCEL_NAMES[code], note.trim()].filter(Boolean).join(': ')) }} className="space-y-3">
+        <div className="text-sm font-semibold text-stone-700">Why cancel? *</div>
+        <div className="flex flex-wrap gap-2">
+          {(Object.keys(CANCEL_NAMES) as CancelCode[]).map((c) => (
+            <button key={c} type="button" onClick={() => setCode(c)}
+              className={`min-h-11 rounded-lg border px-4 font-semibold ${code === c ? 'border-ae-blue bg-ae-blue text-ae-cream' : 'border-stone-300 bg-white text-stone-700'}`}>{CANCEL_NAMES[c]}</button>
+          ))}
+        </div>
+        <Field label={code === 'other' ? 'Note *' : 'Note'}><Input value={note} onChange={(e) => setNote(e.target.value)} /></Field>
+        <div className="flex gap-2">
+          <Button type="submit" tone="danger" disabled={busy || !ok}>Cancel batch</Button>
+          <Button tone="plain" onClick={onCancel}>Back</Button>
+        </div>
+      </form>
+    </Card>
+  )
+}
+
+function Reason({ label, busy, optional, onSave, onCancel }: { label: string; busy: boolean; optional?: boolean; onSave: (r: string) => void; onCancel: () => void }) {
   const [r, setR] = useState('')
   return (
     <Card>
       <form onSubmit={(e) => { e.preventDefault(); onSave(r) }} className="space-y-3">
         <Field label={label}><Input value={r} onChange={(e) => setR(e.target.value)} required={!optional} autoFocus /></Field>
         <div className="flex gap-2">
-          <Button type="submit" tone={danger ? 'danger' : 'primary'} disabled={busy || (!optional && !r.trim())}>{optional ? 'Keep in bulk' : 'Save'}</Button>
+          <Button type="submit" disabled={busy || (!optional && !r.trim())}>{optional ? 'Keep in bulk' : 'Save'}</Button>
           <Button tone="plain" onClick={onCancel}>Back</Button>
         </div>
       </form>
