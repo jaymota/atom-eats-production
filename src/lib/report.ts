@@ -169,3 +169,37 @@ export function lossOf(b: RBatch): { in: number; out: number; units: number } | 
   const out = add(b.outputs.map((o) => kgOf(o, b.grammage_g))) + toBulkKg(b)
   return { in: inKg, out, units: unitsIn(inKg - out, b.grammage_g) }
 }
+
+// ---------- the four groups: made / packed, at Atom / at a manufacturer ----------
+
+export type Flow = 'packedAtom' | 'madeAtom' | 'madeMaker' | 'packedMaker'
+export interface FlowLine { flow: Flow; on: string; units: number; kg: number; sku: string; name: string; size: number | null; maker: string | null }
+type FlowBatch = Pick<RBatch, 'made_kg' | 'made_on' | 'from_lot' | 'outputs' | 'grammage_g' | 'stage' | 'maker' | 'product'>
+type FlowOut = ROut & { batch: { grammage_g: number | null; made_kg: number | null; maker: { name: string } | null; lot?: { maker: { name: string } | null } | null; product: { name: string; sku: string } } }
+
+/** `batches` = with a "made" entry in the period; `outs` = packs entered in the period (none cancelled).
+ *  Packs that came ready from a manufacturer were made there too, so they are in both of its groups.
+ *  Filling from bulk is packing only: that bulk was counted as made on the day it was made. */
+export function flowsOf(batches: FlowBatch[], outs: FlowOut[]): FlowLine[] {
+  const lines: FlowLine[] = []
+  for (const b of batches) {
+    if (b.stage === 'cancelled' || b.made_kg == null) continue
+    for (const m of madeOf(b)) lines.push({
+      flow: b.maker ? 'madeMaker' : 'madeAtom', on: m.on, units: unitsIn(m.kg, b.grammage_g), kg: m.kg,
+      sku: b.product.sku, name: b.product.name, size: b.grammage_g, maker: b.maker?.name ?? null,
+    })
+  }
+  for (const o of outs) {
+    const size = o.grammage_g ?? o.batch.grammage_g
+    const line = { on: o.made_on, units: o.units, kg: kgOf(o, size), sku: o.batch.product.sku, name: o.batch.product.name, size }
+    const came = cameFilled(o)
+    lines.push({ ...line, flow: came ? 'packedMaker' : 'packedAtom', maker: came ? o.batch.maker!.name : null })
+    if (o.batch.made_kg != null || o.batch.lot) continue
+    if (came) lines.push({ ...line, flow: 'madeMaker', maker: o.batch.maker!.name })
+    else {
+      const kg = Number(o.input_kg ?? line.kg)
+      lines.push({ ...line, flow: 'madeAtom', kg, units: unitsIn(kg, size), maker: null })
+    }
+  }
+  return lines
+}

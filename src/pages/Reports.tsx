@@ -1,6 +1,7 @@
-// Daily, weekly and monthly production reports: did we hit the plan, who made it, how fast we
-// packed, and where we lost. Units first. The sums are in lib/report.ts. Download any period as
-// Excel, including a Plan sheet and a Production log (batch no., MFG/EXP dates) for QA and audit.
+// Daily, weekly and monthly production reports. The page answers, in this order: what was packed and
+// made, at Atom and at manufacturers (four boxes, tap for products); how that went day by day
+// (graphs); units per person; did we hit the plan. Everything else is under "More". The sums are in
+// lib/report.ts. Excel has the detail, including a Production log for QA and audit.
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Card } from '../components/ui'
@@ -8,10 +9,10 @@ import {
   PACK_NAMES, STAGE_NAMES, addDays, dayLabel, fmtN, lossPct, mondayOf, todayIST, type Batch, type Output, type PackType, type Stage,
 } from '../lib/batches'
 import { dotDate, expiryDate } from '../lib/label'
-import { CATEGORIES, sizeText } from '../lib/products'
+import { sizeText } from '../lib/products'
 import {
-  CANCEL_NAMES, NO_PLAN, addPlans, bySize, cameFilled, cancelCode, fillJobs, lossOf, madeOf, packing, planOf, unitsIn,
-  type CancelCode, type PlanSplit, type RBatch,
+  CANCEL_NAMES, NO_PLAN, addPlans, bySize, cameFilled, cancelCode, fillJobs, flowsOf, lossOf, packing, planOf, unitsIn,
+  type Flow, type FlowLine, type PlanSplit, type RBatch,
 } from '../lib/report'
 import { supabase } from '../lib/supabase'
 
@@ -94,8 +95,6 @@ const sum = (xs: number[]) => xs.reduce((s, x) => s + x, 0)
 const n0 = (n: number | null | undefined) => (n == null ? '—' : fmtN(Math.round(n)))
 const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—')
 const r1 = (n: number) => Math.round(n * 10) / 10
-const US = 'Us'
-const day = (d: string) => dayLabel(d, {}).replace(/ /g, '\u00a0')
 
 /** Pack size of an output line (older lines use the batch's size). */
 const sizeOf = (o: OutRow) => (o.grammage_g ?? o.batch.grammage_g) as number | null
@@ -104,7 +103,30 @@ const label = (name: string, size: number | null) => (size ? `${name} ${sizeText
 function change(now: number, before: number, word = 'before') {
   if (!before) return null
   const p = Math.round(((now - before) / before) * 100)
-  return <span className={`text-xs font-semibold ${p >= 0 ? 'text-green-700' : 'text-red-700'}`}>{p >= 0 ? '▲' : '▼'} {Math.abs(p)}% vs {word}</span>
+  return <span className={`block text-xs font-semibold ${p >= 0 ? 'text-green-700' : 'text-red-700'}`}>{p >= 0 ? '▲' : '▼'} {Math.abs(p)}% vs {word}</span>
+}
+
+const FLOWS: { id: Flow; title: string; maker: boolean }[] = [
+  { id: 'packedAtom', title: 'Packed at Atom', maker: false },
+  { id: 'madeAtom', title: 'Made at Atom', maker: false },
+  { id: 'madeMaker', title: 'Made at manufacturer', maker: true },
+  { id: 'packedMaker', title: 'Packed at manufacturer', maker: true },
+]
+/** Atom is always blue and manufacturers always orange. */
+const ATOM = '#324298'
+const MAKER = '#d97706'
+
+/** Units per product and pack size, biggest first. */
+function byProductOf(lines: FlowLine[]) {
+  const m = new Map<string, { key: string; name: string; units: number; kg: number; makers: Set<string> }>()
+  for (const l of lines) {
+    const key = `${l.sku}|${l.size ?? ''}`
+    const r = m.get(key) ?? { key, name: label(l.name, l.size), units: 0, kg: 0, makers: new Set<string>() }
+    r.units += l.units; r.kg += l.kg
+    if (l.maker) r.makers.add(l.maker)
+    m.set(key, r)
+  }
+  return [...m.values()].sort((a, b) => b.units - a.units)
 }
 
 export default function Reports() {
@@ -126,14 +148,15 @@ export default function Reports() {
   const [finished, setFinished] = useState<PlanRow[]>([])
   const [usualOuts, setUsualOuts] = useState<OutRow[]>([])
   const [bulk, setBulk] = useState<BulkLot[]>([])
-  const [view, setView] = useState<'day' | 'product'>('day')
-  const [hover, setHover] = useState<string | null>(null)
+  const [flow, setFlow] = useState<Flow>('packedAtom')
+  // Graphs on a single day show the 7 days up to it.
+  const chartFrom = kind === 'day' ? addDays(p.from, -6) : p.from
 
   useEffect(() => {
     let live = true // a slow answer for an earlier period must not replace this one
     setOuts(null)
     Promise.all([
-      fetchOutputs(p.from, p.to), fetchOutputs(prev.from, prev.to), fetchBatches('planned_date', p.from, p.to), fetchBatches('made_on', p.from, p.to),
+      fetchOutputs(p.from, p.to), fetchOutputs(prev.from, prev.to), fetchBatches('planned_date', p.from, p.to), fetchBatches('made_on', chartFrom, p.to),
       fetchOutputs(addDays(p.from, -28), addDays(p.from, -1)),
       supabase.from('bulk_stock').select('id, batch_no, made_on, kg_left, product:products(name, grammage_g)').gt('kg_left', 0.05).order('made_on'),
     ]).then(async ([a, b, c, d, e, f]) => {
@@ -142,50 +165,36 @@ export default function Reports() {
       setPrevOuts(b); setPlanned(c); setMadeIn(d); setUsualOuts(e); setBulk((f.data ?? []) as unknown as BulkLot[]); setFinished(fin); setOuts(a)
     })
     return () => { live = false }
-  }, [p.from, p.to, prev.from, prev.to])
+  }, [p.from, p.to, prev.from, prev.to, chartFrom])
 
   const rows = outs ?? []
   const units = sum(rows.map((o) => o.units))
-  const kg = sum(rows.map((o) => Number(o.output_kg ?? 0)))
   const prevUnits = sum(prevOuts.map((o) => o.units))
 
   const today = todayIST()
   // 1. Plan: making and filling kept apart, entry mistakes left out.
   const plans = planned.map((b) => ({ b, ...planOf(b, today) }))
-  const makePlan = addPlans(plans.map((x) => x.make))
   const fillPlan = addPlans(plans.map((x) => x.fill))
   const cancels = planned.filter((b) => b.stage === 'cancelled')
   const mistakes = cancels.filter((b) => cancelCode(b) === 'mistake').length
-  const planRows = (key: (b: PlanRow) => string) => {
-    const m = new Map<string, PlanSplit>()
-    for (const x of plans) if (x.fill) m.set(key(x.b), addPlans([m.get(key(x.b)) ?? NO_PLAN, x.fill]))
-    return [...m.entries()]
-  }
-  const planByDay = planRows((b) => b.planned_date!).sort((a, b) => a[0].localeCompare(b[0]))
-  const planByProduct = planRows((b) => b.product.name).sort((a, b) => b[1].missed - a[1].missed || b[1].planned - a[1].planned)
+  const planByProduct = [...plans.reduce((m, x) => (x.fill ? m.set(x.b.product.name, addPlans([m.get(x.b.product.name) ?? NO_PLAN, x.fill])) : m), new Map<string, PlanSplit>()).entries()]
+    .sort((a, b) => b[1].missed + b[1].cancelled - a[1].missed - a[1].cancelled || b[1].planned - a[1].planned)
+  const notDone = planByProduct.filter(([, x]) => Math.round(x.missed + x.cancelled) > 0)
 
-  // 2. Made: what was made or received on each day, in units of its pack size.
-  const makes = [
-    ...madeIn.filter((b) => b.stage !== 'cancelled' && b.made_kg != null).flatMap((b) => madeOf(b).map((m) => ({ ...m, place: b.maker?.name ?? US, units: unitsIn(m.kg, b.grammage_g), packed: false }))),
-    ...rows.filter((o) => o.batch.made_kg == null).map((o) => {
-      const kgIn = Number((o.batch.maker ? null : o.input_kg) ?? o.output_kg ?? 0)
-      return { kg: kgIn, on: o.made_on, place: o.batch.maker?.name ?? US, units: unitsIn(kgIn, sizeOf(o)), packed: !!o.batch.maker }
-    }),
-  ]
-  const madeKg = sum(makes.map((m) => m.kg))
-  const makerKg = sum(makes.filter((m) => m.place !== US).map((m) => m.kg))
-  const places = [...new Set(makes.map((m) => m.place))].map((place) => {
-    const ms = makes.filter((m) => m.place === place)
-    return { place, units: sum(ms.map((m) => m.units)), kg: sum(ms.map((m) => m.kg)), packed: sum(ms.filter((m) => m.packed).map((m) => m.units)) }
-  }).sort((a, b) => Number(b.place === US) - Number(a.place === US) || b.kg - a.kg)
+  // 2. The four groups. The graphs can start before the period (day view), the totals never do.
+  const chartOuts = useMemo(() => (kind === 'day' ? [...usualOuts.filter((o) => o.made_on >= chartFrom), ...rows] : rows), [kind, usualOuts, chartFrom, rows])
+  const lines = useMemo(() => flowsOf(madeIn, chartOuts), [madeIn, chartOuts])
+  const inPeriod = lines.filter((l) => l.on >= p.from)
+  const flowTotal = (f: Flow, key: 'units' | 'kg' = 'units') => sum(inPeriod.filter((l) => l.flow === f).map((l) => l[key]))
+  const shown = FLOWS.find((f) => f.id === flow)!
+  const shownProducts = byProductOf(inPeriod.filter((l) => l.flow === flow))
+  const makers = [...inPeriod.filter((l) => l.flow === flow && l.maker).reduce((m, l) => m.set(l.maker!, (m.get(l.maker!) ?? 0) + l.units), new Map<string, number>()).entries()].sort((a, b) => b[1] - a[1])
 
   // 3 + 4. Filling and packing speed, against the 4 weeks before.
   const jobs = useMemo(() => fillJobs(rows), [rows])
   const pack = useMemo(() => packing(jobs), [jobs])
   const usual = useMemo(() => { const j = fillJobs(usualOuts); return { ...packing(j), sizes: new Map(bySize(j).map((x) => [x.size, x])) } }, [usualOuts])
   const sizes = bySize(jobs)
-  const hasHours = pack.perHour != null
-  const makerPacked = sum(rows.filter(cameFilled).map((o) => o.units))
 
   // 5. Loss on finished batches, and bulk still waiting.
   const losses = finished.map((b) => ({ b, l: lossOf(b) })).filter((x) => x.l) as { b: PlanRow; l: { in: number; out: number; units: number } }[]
@@ -200,48 +209,13 @@ export default function Reports() {
   const bulkUnits = (x: BulkLot) => unitsIn(Number(x.kg_left), x.product.grammage_g)
   const ageOf = (d: string) => Math.round((Date.parse(today) - Date.parse(d)) / 86400000)
 
-  const byProduct = useMemo(() => {
-    // One line per product and pack size, so 30 g pouches and 500 g bulk aren't added up as units.
-    const m = new Map<string, { key: string; name: string; sku: string; size: number | null; category: string; units: number; kg: number; batches: Set<string>; outs: OutRow[] }>()
-    for (const o of rows) {
-      const k = `${o.batch.product.sku}|${sizeOf(o) ?? ''}`
-      const r = m.get(k) ?? { key: k, name: o.batch.product.name, sku: o.batch.product.sku, size: sizeOf(o), category: o.batch.product.category ?? 'Other', units: 0, kg: 0, batches: new Set(), outs: [] }
-      r.units += o.units; r.kg += Number(o.output_kg ?? 0); r.batches.add(o.batch_id); r.outs.push(o)
-      m.set(k, r)
-    }
-    return [...m.values()].sort((a, b) => b.units - a.units)
-  }, [rows])
-
-  const byCategory = useMemo(() => {
-    const m = new Map<string, { units: number; kg: number }>()
-    for (const r of byProduct) {
-      const c = m.get(r.category) ?? { units: 0, kg: 0 }
-      c.units += r.units; c.kg += r.kg; m.set(r.category, c)
-    }
-    const rank = (c: string) => CATEGORIES.indexOf(c) + 1 || 99
-    return [...m.entries()].sort((a, b) => rank(a[0]) - rank(b[0]))
-  }, [byProduct])
-
+  // Today isn't over, so comparing it with a full day would always look bad.
+  const partDay = kind === 'day' && p.from === today
   const days: string[] = []
-  for (let d = p.from; d <= p.to; d = addDays(d, 1)) days.push(d)
-  const perDay = Object.fromEntries(days.map((d) => [d, 0]))
-  const perDayMaker = { ...perDay }
-  for (const o of rows) {
-    perDay[o.made_on] += o.units
-    if (cameFilled(o)) perDayMaker[o.made_on] += o.units
-  }
-  const dayFlow = days.map((d) => {
-    const ms = makes.filter((m) => m.on === d)
-    return { d, us: sum(ms.filter((m) => m.place === US).map((m) => m.units)), maker: sum(ms.filter((m) => m.place !== US).map((m) => m.units)), filled: perDay[d] - perDayMaker[d], packed: perDayMaker[d] }
-  }).filter((x) => x.us || x.maker || x.filled || x.packed)
-  const maxDay = Math.max(1, ...Object.values(perDay))
-  // What was made on the hovered / tapped day, biggest first.
-  const hoverList = useMemo(() => {
-    if (!hover) return []
-    const m = new Map<string, number>()
-    for (const o of rows) if (o.made_on === hover) m.set(label(o.batch.product.name, sizeOf(o)), (m.get(label(o.batch.product.name, sizeOf(o))) ?? 0) + o.units)
-    return [...m.entries()].sort((a, b) => b[1] - a[1])
-  }, [hover, rows])
+  for (let d = chartFrom; d <= p.to; d = addDays(d, 1)) days.push(d)
+  const series = (f: Flow) => days.map((d) => sum(lines.filter((l) => l.flow === f && l.on === d).map((l) => l.units)))
+  const chartPack = useMemo(() => new Map(packing(fillJobs(chartOuts)).days.map((d) => [d.day, d])), [chartOuts])
+  const openDay = kind === 'day' ? undefined : (d: string) => setParams({ by: 'day', from: d })
 
   const download = async () => {
     const [XLSX, { data: ppl }, { data: wk }] = await Promise.all([
@@ -255,39 +229,41 @@ export default function Reports() {
     const wb = XLSX.utils.book_new()
     const sheet = (name: string, data: Record<string, unknown>[]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(data), name)
     const whole = (n: number | null | undefined) => (n == null ? '' : Math.round(n))
-    const planCols = (x: PlanSplit) => ({ 'Units planned': whole(x.planned), 'On time': whole(x.onTime), Late: whole(x.late), Missed: whole(x.missed), 'Still to do': whole(x.todo), Cancelled: whole(x.cancelled), 'On time %': x.planned ? Math.round((x.onTime / x.planned) * 100) : '' })
     sheet('Summary', [
       { Measure: 'Period', Value: p.label },
-      { Measure: 'Units filled (total)', Value: units },
-      { Measure: 'Units filled by us', Value: units - makerPacked },
-      { Measure: 'Units packed by manufacturers', Value: makerPacked },
+      ...FLOWS.map((f) => ({ Measure: `${f.title} (units)`, Value: whole(flowTotal(f.id)) })),
+      { Measure: 'Packed in total (units)', Value: units },
+      { Measure: 'Made at Atom (kg)', Value: r2(flowTotal('madeAtom', 'kg')) },
+      { Measure: 'Made at manufacturer (kg)', Value: r2(flowTotal('madeMaker', 'kg')) },
       { Measure: 'Units per person per day', Value: whole(pack.perPerson) },
       { Measure: 'Usual units per person per day (4 weeks before)', Value: whole(usual.perPerson) },
       { Measure: 'Units per person per hour', Value: whole(pack.perHour) },
       { Measure: 'People packing per day (average)', Value: pack.peoplePerDay == null ? '' : r1(pack.peoplePerDay) },
-      { Measure: 'Filling: units planned', Value: whole(fillPlan.planned) },
-      { Measure: 'Filling: on time', Value: whole(fillPlan.onTime) },
-      { Measure: 'Filling: late', Value: whole(fillPlan.late) },
-      { Measure: 'Filling: missed', Value: whole(fillPlan.missed) },
-      { Measure: 'Filling: cancelled', Value: whole(fillPlan.cancelled) },
+      { Measure: 'Plan: units planned', Value: whole(fillPlan.planned) },
+      { Measure: 'Plan: on time', Value: whole(fillPlan.onTime) },
+      { Measure: 'Plan: late', Value: whole(fillPlan.late) },
+      { Measure: 'Plan: missed', Value: whole(fillPlan.missed) },
+      { Measure: 'Plan: cancelled', Value: whole(fillPlan.cancelled) },
       { Measure: 'Batches cancelled as entry mistakes (not counted above)', Value: mistakes },
-      { Measure: 'Made (kg)', Value: r2(madeKg) },
-      { Measure: 'Made by manufacturers (kg)', Value: r2(makerKg) },
-      { Measure: 'Output (kg)', Value: r2(kg) },
       { Measure: 'Loss % (finished batches)', Value: lossAll.in ? r1(((lossAll.in - lossAll.out) / lossAll.in) * 100) : '' },
     ])
-    sheet('Plan by day', planByDay.map(([d, x]) => ({ Day: dotDate(d), ...planCols(x) })))
-    sheet('Plan by product', planByProduct.map(([n, x]) => ({ Product: n, ...planCols(x) })))
-    sheet('Made vs filled', dayFlow.map((x) => ({ Day: dotDate(x.d), 'Made by us (units)': whole(x.us), 'Made by manufacturers (units)': whole(x.maker), 'Filled by us': x.filled, 'Packed by manufacturers': x.packed })))
-    sheet('Made by', places.map((x) => ({ 'Made by': x.place === US ? 'In-house' : x.place, Units: whole(x.units), kg: r2(x.kg), 'Share of kg %': madeKg ? Math.round((x.kg / madeKg) * 100) : '', 'Came packed (units)': whole(x.packed), 'Came in bulk (units)': x.place === US ? '' : whole(x.units - x.packed) })))
-    sheet('Packing by day', pack.days.map((d) => ({ Day: dotDate(d.day), People: d.people || '', 'Units filled': d.all, 'Units per person': whole(d.perPerson), 'Units per person per hour': whole(d.perHour) })))
-    sheet('Packing by size', sizes.map((x) => ({ 'Size (g)': x.size, Units: x.units, 'Units per person per job': whole(x.perPerson), 'Usual per job': whole(usual.sizes.get(x.size)?.perPerson), 'Units per person per hour': whole(x.perHour), 'Usual per hour': whole(usual.sizes.get(x.size)?.perHour) })))
+    // One line per product and pack size, with the four groups side by side.
+    const four = FLOWS.map((f) => ({ f, m: new Map(byProductOf(inPeriod.filter((l) => l.flow === f.id)).map((r) => [r.key, r])) }))
+    const keys = [...new Set(four.flatMap((x) => [...x.m.keys()]))]
+    sheet('Made and packed', keys.map((k) => {
+      const rs = four.map((x) => x.m.get(k))
+      return { SKU: k.split('|')[0], Product: rs.find(Boolean)!.name, ...Object.fromEntries(four.map((x, i) => [`${x.f.title} (units)`, whole(rs[i]?.units ?? 0)])), Manufacturer: [...new Set(rs.flatMap((r) => [...(r?.makers ?? [])]))].join(', ') }
+    }).sort((a, b) => a.Product.localeCompare(b.Product)))
+    const at4 = (f: Flow, d: string) => whole(sum(inPeriod.filter((l) => l.flow === f && l.on === d).map((l) => l.units)))
+    sheet('Day by day', days.filter((d) => d >= p.from && inPeriod.some((l) => l.on === d)).map((d) => {
+      const k = chartPack.get(d)
+      return { Day: dotDate(d), ...Object.fromEntries(FLOWS.map((f) => [`${f.title} (units)`, at4(f.id, d)])), 'People packing': k?.people || '', 'Units per person': whole(k?.perPerson), 'Units per person per hour': whole(k?.perHour) }
+    }))
     sheet('Packing jobs', [...jobs].sort((a, b) => a.day.localeCompare(b.day)).map((j) => ({
       Day: dotDate(j.day), 'Batch no.': j.lines[0].batch.batch_no ?? '', Product: j.lines[0].batch.product.name, 'Sizes (g)': j.lines.map((l) => sizeOf(l) ?? '').join(', '), Units: j.units,
       People: j.names.length || '', Names: j.names.join(', '), Start: j.lines[0].start_time?.slice(0, 5) ?? '', End: j.lines[0].end_time?.slice(0, 5) ?? '', 'Break (min)': j.lines[0].break_min ?? '',
       'Units per person': j.names.length ? whole(j.units / j.names.length) : '', 'Units per person per hour': j.names.length && j.minutes ? whole(j.units / j.names.length / (j.minutes / 60)) : '',
     })))
-    sheet('Loss', lossBy.map(([n, l]) => ({ Product: n, 'In (kg)': r2(l.in), 'Out (kg)': r2(l.out), 'Loss (kg)': r2(l.in - l.out), 'Loss (units)': whole(l.units), 'Loss %': r1(((l.in - l.out) / l.in) * 100) })))
     sheet('Loss by batch', [...losses].sort((a, b) => Math.abs(b.l.in - b.l.out) - Math.abs(a.l.in - a.l.out)).map(({ b, l }) => ({ 'Batch no.': b.batch_no ?? '', Product: b.product.name, 'In (kg)': r2(l.in), 'Out (kg)': r2(l.out), 'Loss (kg)': r2(l.in - l.out), 'Loss (units)': whole(l.units), 'Loss %': r1(((l.in - l.out) / l.in) * 100), Check: odd.some((x) => x.b.id === b.id) ? 'Yes' : '' })))
     sheet('Bulk waiting (today)', bulk.map((x) => ({ Product: x.product.name, 'Batch no.': x.batch_no ?? '', 'Made on': dotDate(x.made_on), 'Days old': ageOf(x.made_on), kg: r2(Number(x.kg_left)), Units: whole(bulkUnits(x)) })))
     // a + b: every batch planned in the period, who planned it and how much of it was made.
@@ -325,11 +301,6 @@ export default function Reports() {
         'Entered by': o.created_by ? person[o.created_by] ?? '?' : '', 'Entered at': at(o.created_at), Note: o.note ?? '',
       }
     })), 'Production log')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byProduct.map((r) => {
-      const l = lossPct(r.outs)
-      return { SKU: r.sku, Product: label(r.name, r.size), 'Size (g)': r.size ?? '', Category: r.category, Batches: r.batches.size, Units: r.units, 'Output (kg)': Math.round(r.kg * 100) / 100, 'Loss %': l == null ? '' : Math.round(l * 10) / 10 }
-    })), 'By product')
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byCategory.map(([c, v]) => ({ Category: c, Units: v.units, 'Output (kg)': Math.round(v.kg * 100) / 100 }))), 'By category')
     XLSX.writeFile(wb, `Atom Eats production ${p.from} to ${p.to}.xlsx`)
   }
 
@@ -370,132 +341,81 @@ export default function Reports() {
 
       {!outs ? <p className="text-sm text-stone-500">Loading…</p> : (
         <>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            <Tile label="Units / person / day" value={n0(pack.perPerson)} extra={<>{usual.perPerson != null && pack.perPerson != null && change(pack.perPerson, usual.perPerson, 'usual')}{hasHours && <div className="text-xs text-stone-500">{n0(pack.perHour)} per hour</div>}</>} />
-            <Tile label="Units filled" value={fmtN(units)} extra={change(units, prevUnits)} />
-            <Tile label="On time" value={pct(fillPlan.onTime, fillPlan.planned)} extra={<Sub>{n0(fillPlan.onTime)} of {n0(fillPlan.planned)}</Sub>} />
-            <Tile label="Missed" value={n0(fillPlan.missed)} extra={<Sub>units</Sub>} />
-            <Tile label="Cancelled" value={n0(fillPlan.cancelled)} extra={<Sub>units{mistakes > 0 && ` · ${mistakes} entry ${mistakes === 1 ? 'mistake' : 'mistakes'} left out`}</Sub>} />
-            <Tile label="Made by manufacturers" value={pct(makerKg, madeKg)} extra={<Sub>{n0(makerKg)} of {n0(madeKg)} kg</Sub>} />
+          <div className="grid grid-cols-3 gap-2 sm:gap-3">
+            <Tile label="Packed" value={fmtN(units)} extra={partDay ? <Sub>so far today</Sub> : change(units, prevUnits, `${kind} before`)} />
+            <Tile label="Per person" value={n0(pack.perPerson)} extra={<><Sub>units a day</Sub>{!partDay && usual.perPerson != null && pack.perPerson != null && change(pack.perPerson, usual.perPerson, 'usual')}</>} />
+            <Tile label="Plan on time" value={pct(fillPlan.onTime, fillPlan.planned)} extra={<Sub>{n0(fillPlan.onTime)} of {n0(fillPlan.planned)}</Sub>} />
           </div>
 
-          <Section title="Packing">
-            {pack.days.length > 0 ? (
-              <Table head={['Day', 'People', 'Units', 'Per person', ...(hasHours ? ['Per hour'] : [])]} bold={3}
-                rows={pack.days.map((d) => [day(d.day), d.people || '—', fmtN(d.all), n0(d.perPerson), ...(hasHours ? [n0(d.perHour)] : [])])} />
-            ) : <None />}
-            {sizes.length > 0 && (
-              <Table head={['Size', 'Units', 'Per person per job', 'Usual', ...(hasHours ? ['Per hour', 'Usual'] : [])]} bold={2}
-                rows={sizes.map((x) => [sizeText(x.size), fmtN(x.units), n0(x.perPerson), n0(usual.sizes.get(x.size)?.perPerson), ...(hasHours ? [n0(x.perHour), n0(usual.sizes.get(x.size)?.perHour)] : [])])} />
-            )}
-            {(pack.oneName > 0 || pack.noNames > 0) && (
-              <p className="px-4 py-2 text-xs font-semibold text-amber-800">
-                {[pack.oneName > 0 && `Only one name on ${pack.oneName} of ${pack.jobs} jobs`, pack.noNames > 0 && `no names on ${pack.noNames}`].filter(Boolean).join(' · ')}. Tick everyone.
-              </p>
-            )}
-          </Section>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
+            {FLOWS.map((f) => (
+              <button key={f.id} type="button" aria-pressed={flow === f.id} onClick={() => setFlow(f.id)}
+                className={`rounded-xl border-2 bg-white p-3 text-left shadow-sm ${flow === f.id ? '' : 'border-transparent'}`} style={flow === f.id ? { borderColor: f.maker ? MAKER : ATOM } : undefined}>
+                <div className="flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-stone-700 sm:text-xs"><Dot c={f.maker ? MAKER : ATOM} />{f.title}</div>
+                <div className="text-2xl font-bold text-stone-900">{n0(flowTotal(f.id))}</div>
+                <Sub>{f.id === 'packedMaker' ? 'also in Made' : `units · ${n0(flowTotal(f.id, 'kg'))} kg`}</Sub>
+              </button>
+            ))}
+          </div>
+          <Products key={flow} title={shown.title} color={shown.maker ? MAKER : ATOM} rows={shownProducts} makers={makers} />
 
-          <Section title="Plan (units)">
-            <PlanTable first="" rows={[['Make', makePlan], ['Fill', fillPlan]]} />
-            {cancels.length > mistakes && (
-              <p className="px-4 py-2 text-xs text-stone-600">Cancelled: {cancels.filter((b) => cancelCode(b) !== 'mistake').map((b) => `${b.product.name} (${CANCEL_NAMES[cancelCode(b) as CancelCode]})`).join(', ')}</p>
-            )}
-          </Section>
-
-          {planByProduct.length > 0 && (
-            <Section title="Fill plan" right={kind !== 'day' && (
-              <div className="flex rounded-lg border border-stone-300 bg-white p-0.5 text-xs font-semibold">
-                {(['day', 'product'] as const).map((v) => <button key={v} type="button" onClick={() => setView(v)} className={`rounded-md px-3 py-1 ${view === v ? 'bg-ae-blue text-ae-cream' : 'text-stone-600'}`}>{v === 'day' ? 'By day' : 'By product'}</button>)}
-              </div>
-            )}>
-              {kind !== 'day' && view === 'day'
-                ? <PlanTable first="Day" rows={planByDay.map(([d, x]) => [day(d), x])} />
-                : <PlanTable first="Product" rows={planByProduct} />}
-            </Section>
+          <DayBars title="Packed per day" days={days} mark={kind === 'day' ? p.from : undefined} onOpen={openDay}
+            series={[{ name: 'At Atom', color: ATOM, values: series('packedAtom') }, { name: 'At manufacturer', color: MAKER, values: series('packedMaker') }]} />
+          <DayBars title="Made per day" days={days} mark={kind === 'day' ? p.from : undefined} onOpen={openDay}
+            series={[{ name: 'At Atom', color: ATOM, values: series('madeAtom') }, { name: 'At manufacturer', color: MAKER, values: series('madeMaker') }]} />
+          <DayBars title="Packed per person" days={days} mark={kind === 'day' ? p.from : undefined} onOpen={openDay} line={usual.perPerson ?? undefined}
+            note={(d) => { const k = chartPack.get(d); return k?.people ? `${k.people} ${k.people === 1 ? 'person' : 'people'}` : '' }}
+            series={[{ name: 'Units per person', color: ATOM, values: days.map((d) => chartPack.get(d)?.perPerson ?? 0) }]} />
+          {(pack.oneName > 0 || pack.noNames > 0) && (
+            <p className="text-xs font-semibold text-amber-800">
+              {[pack.oneName > 0 && `Only one name on ${pack.oneName} of ${pack.jobs} packing jobs`, pack.noNames > 0 && `no names on ${pack.noNames}`].filter(Boolean).join(' · ')}. Tick everyone.
+            </p>
           )}
 
-          <Section title="Made by">
-            {places.length ? (
-              <Table head={['', 'Units', 'kg', 'Share', 'Came packed']} bold={1}
-                rows={places.map((x) => [x.place, n0(x.units), r1(x.kg), pct(x.kg, madeKg), x.place === US ? '—' : n0(x.packed)])} />
-            ) : <None />}
-          </Section>
+          <PlanBar plan={fillPlan} notDone={notDone} />
 
-          {dayFlow.length > 0 && (
-            <Section title="Made vs filled (units)">
-              <Table head={['Day', 'Made: us', 'Made: manuf.', 'Filled: us', 'Packed: manuf.']}
-                rows={dayFlow.map((x) => [day(x.d), n0(x.us), n0(x.maker), n0(x.filled), n0(x.packed)])} />
-            </Section>
-          )}
-
-          {kind !== 'day' && <Card>
-            <div className="mb-2 flex items-baseline justify-between">
-              <h3 className="text-sm font-semibold text-stone-700">Units per day</h3>
-              <span className="text-xs text-stone-500">{hover ? `${dayLabel(hover)}: ${fmtN(perDay[hover])} units` : <><Dot c="bg-ae-blue" /> Us <Dot c="bg-amber-400" /> Manufacturers</>}</span>
-            </div>
-            <div className="flex h-40 items-end gap-[2px] border-b border-stone-300" onMouseLeave={() => setHover(null)}>
-              {days.map((d) => (
-                <div key={d} className="group flex h-full flex-1 cursor-default items-end" onMouseEnter={() => setHover(d)} onClick={() => setHover(d)}
-                  title={`${dayLabel(d)}: ${fmtN(perDay[d])} units`}>
-                  <div className={`flex w-full flex-col gap-[2px] overflow-hidden rounded-t-[4px] ${hover === d ? 'opacity-75' : ''}`} style={{ height: `${(perDay[d] / maxDay) * 100}%`, minHeight: perDay[d] ? 2 : 0 }}>
-                    {perDayMaker[d] > 0 && <div className="bg-amber-400" style={{ flexGrow: perDayMaker[d] }} />}
-                    {perDay[d] > perDayMaker[d] && <div className="bg-ae-blue" style={{ flexGrow: perDay[d] - perDayMaker[d] }} />}
+          <details className="rounded-xl border border-stone-200 bg-white/60 p-3">
+            <summary className="cursor-pointer font-bold text-ae-blue">More</summary>
+            <div className="mt-3 space-y-4">
+              {sizes.length > 0 && (
+                <Section title="Packing speed by size">
+                  <Table head={['Size', 'Units', 'Per person per job', 'Usual']} bold={2}
+                    rows={sizes.map((x) => [sizeText(x.size), fmtN(x.units), n0(x.perPerson), n0(usual.sizes.get(x.size)?.perPerson)])} />
+                </Section>
+              )}
+              <Section title="Loss" right={<Sub>{lossAll.in ? `${r1(((lossAll.in - lossAll.out) / lossAll.in) * 100)}% overall` : ''}</Sub>}>
+                {lossShown.length ? (
+                  <Table head={['Product', 'Units', 'kg', '%']} bold={1}
+                    rows={lossShown.map(([n, l]) => [n, n0(l.units), r1(l.in - l.out), `${r1(((l.in - l.out) / l.in) * 100)}%`])} />
+                ) : <None />}
+                {odd.length > 0 && (
+                  <div className="space-y-1 bg-amber-50 px-4 py-3 text-sm">
+                    <div className="font-semibold text-amber-900">Check these entries</div>
+                    {odd.slice(0, 8).map(({ b, l }) => (
+                      <Link key={b.id} to={`/batch/${b.id}`} className="flex justify-between gap-3 text-amber-900">
+                        <span className="underline">{b.product.name} {b.batch_no}</span><span className="whitespace-nowrap">{r1(l.in)} kg in · {r1(l.out)} kg out</span>
+                      </Link>
+                    ))}
+                    {odd.length > 8 && <div className="text-xs text-amber-900">+{odd.length - 8} more in Excel (Loss by batch)</div>}
                   </div>
-                </div>
-              ))}
+                )}
+              </Section>
+              {bulk.length > 0 && (
+                <Section title="Bulk waiting today" right={<Sub>≈ {n0(sum(bulk.map(bulkUnits)))} units</Sub>}>
+                  <Table head={['Product', 'Units', 'kg', 'Days old']} bold={1}
+                    rows={bulk.map((x) => [`${x.product.name} ${x.batch_no ?? ''}`, n0(bulkUnits(x)), r1(Number(x.kg_left)), ageOf(x.made_on)])} />
+                </Section>
+              )}
             </div>
-            <div className="mt-1 flex justify-between text-xs text-stone-500">
-              <span>{dayLabel(p.from, {})}</span><span>{dayLabel(p.to, {})}</span>
-            </div>
-            {hover && (
-              <div className="mt-3 rounded-lg bg-ae-cream/60 p-3">
-                <div className="mb-1 flex items-baseline justify-between text-sm">
-                  <span className="font-semibold text-ae-blue">{dayLabel(hover, { weekday: true })}</span>
-                  <button type="button" className="text-xs font-semibold text-ae-blue underline" onClick={() => setParams({ by: 'day', from: hover })}>Open day</button>
-                </div>
-                {hoverList.length ? (
-                  <ul className="space-y-0.5 text-sm">
-                    {hoverList.map(([n, u]) => <li key={n} className="flex justify-between gap-3"><span>{n}</span><b className="whitespace-nowrap">{fmtN(u)} units</b></li>)}
-                  </ul>
-                ) : <p className="text-sm text-stone-500">Nothing made.</p>}
-              </div>
-            )}
-          </Card>}
-
-          <Section title="Loss" right={<span className="text-xs text-stone-500">{lossAll.in ? `${r1(((lossAll.in - lossAll.out) / lossAll.in) * 100)}% overall` : ''}</span>}>
-            {lossShown.length ? (
-              <Table head={['Product', 'Units', 'kg', '%']} bold={1}
-                rows={lossShown.map(([n, l]) => [n, n0(l.units), r1(l.in - l.out), `${r1(((l.in - l.out) / l.in) * 100)}%`])} />
-            ) : <None />}
-            {odd.length > 0 && (
-              <div className="space-y-1 bg-amber-50 px-4 py-3 text-sm">
-                <div className="font-semibold text-amber-900">Check these entries</div>
-                {odd.slice(0, 8).map(({ b, l }) => (
-                  <Link key={b.id} to={`/batch/${b.id}`} className="flex justify-between gap-3 text-amber-900">
-                    <span className="underline">{b.product.name} {b.batch_no}</span><span className="whitespace-nowrap">{r1(l.in)} kg in · {r1(l.out)} kg out</span>
-                  </Link>
-                ))}
-                {odd.length > 8 && <div className="text-xs text-amber-900">+{odd.length - 8} more in Excel (Loss by batch)</div>}
-              </div>
-            )}
-          </Section>
-
-          {bulk.length > 0 && (
-            <Section title="Bulk waiting today" right={<span className="text-xs text-stone-500">≈ {n0(sum(bulk.map(bulkUnits)))} units</span>}>
-              <Table head={['Product', 'Units', 'kg', 'Days old']} bold={1}
-                rows={bulk.map((x) => [`${x.product.name} ${x.batch_no ?? ''}`, n0(bulkUnits(x)), r1(Number(x.kg_left)), ageOf(x.made_on)])} />
-            </Section>
-          )}
-
-          <Section title="Products"><ProductTable byProduct={byProduct} big={kind === 'day'} /></Section>
+          </details>
         </>
       )}
     </div>
   )
 }
 
-const Sub = ({ children }: { children: ReactNode }) => <span className="text-xs text-stone-500">{children}</span>
-const Dot = ({ c }: { c: string }) => <span className={`ml-2 inline-block h-2.5 w-2.5 rounded-sm ${c}`} />
+const Sub = ({ children }: { children: ReactNode }) => <span className="block text-xs text-stone-500">{children}</span>
+const Dot = ({ c }: { c: string }) => <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: c }} />
 const None = () => <p className="p-4 text-sm text-stone-500">Nothing in this period.</p>
 
 function Section({ title, right, children }: { title: string; right?: ReactNode; children: ReactNode }) {
@@ -508,7 +428,7 @@ function Section({ title, right, children }: { title: string; right?: ReactNode;
 }
 
 /** First column is the name, the rest are numbers. `bold` marks the column that matters most. */
-function Table({ head, rows, bold, red }: { head: string[]; rows: (string | number)[][]; bold?: number; red?: number }) {
+function Table({ head, rows, bold }: { head: string[]; rows: (string | number)[][]; bold?: number }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -516,7 +436,7 @@ function Table({ head, rows, bold, red }: { head: string[]; rows: (string | numb
         <tbody className="divide-y divide-stone-100">
           {rows.map((r, n) => (
             <tr key={n}>{r.map((c, i) => (
-              <td key={i} className={`py-2 ${i ? 'whitespace-nowrap px-1.5 text-right tabular-nums last:pr-4' : 'px-4 pr-1.5 font-semibold'} ${i === bold ? 'font-bold text-ae-blue' : ''} ${i === red && c !== '0' ? 'font-bold text-red-700' : ''}`}>{c}</td>
+              <td key={i} className={`py-2 ${i ? 'whitespace-nowrap px-1.5 text-right tabular-nums last:pr-4' : 'px-4 pr-1.5 font-semibold'} ${i === bold ? 'font-bold text-ae-blue' : ''}`}>{c}</td>
             ))}</tr>
           ))}
         </tbody>
@@ -525,13 +445,118 @@ function Table({ head, rows, bold, red }: { head: string[]; rows: (string | numb
   )
 }
 
-/** To do and Cancelled only show when there are any, so the table fits a phone. */
-function PlanTable({ first, rows }: { first: string; rows: [string, PlanSplit][] }) {
-  const todo = rows.some(([, x]) => Math.round(x.todo))
-  const cancelled = rows.some(([, x]) => Math.round(x.cancelled))
+/** Products of the chosen box as bars, biggest first. */
+function Products({ title, color, rows, makers }: { title: string; color: string; rows: { key: string; name: string; units: number }[]; makers: [string, number][] }) {
+  const [all, setAll] = useState(false)
+  const max = Math.max(1, ...rows.map((r) => r.units))
+  const list = all ? rows : rows.slice(0, 8)
   return (
-    <Table head={[first, 'Plan', 'On time', 'Late', 'Missed', ...(todo ? ['To do'] : []), ...(cancelled ? ['Canc.'] : [])]} red={4}
-      rows={rows.map(([n, x]) => [n, n0(x.planned), n0(x.onTime), n0(x.late), n0(x.missed), ...(todo ? [n0(x.todo)] : []), ...(cancelled ? [n0(x.cancelled)] : [])])} />
+    <Card>
+      <h3 className="font-bold text-ae-blue">{title}</h3>
+      {makers.length > 0 && <p className="text-xs text-stone-600">{makers.map(([m, u]) => `${m} ${n0(u)}`).join(' · ')}</p>}
+      {!rows.length && <p className="mt-2 text-sm text-stone-500">Nothing in this period.</p>}
+      <ul className="mt-2 space-y-2">
+        {list.map((r) => (
+          <li key={r.key} className="text-sm">
+            <div className="flex justify-between gap-3"><span>{r.name}</span><b className="tabular-nums">{n0(r.units)}</b></div>
+            <div className="mt-0.5 h-2 rounded-r" style={{ width: `${(r.units / max) * 100}%`, minWidth: 2, background: color }} />
+          </li>
+        ))}
+      </ul>
+      {rows.length > 8 && <button type="button" className="mt-3 text-sm font-semibold text-ae-blue underline" onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${rows.length}`}</button>}
+    </Card>
+  )
+}
+
+/** A round number at or just above the biggest bar, so the scale reads easily. */
+function niceMax(n: number) {
+  const p = 10 ** Math.floor(Math.log10(Math.max(1, n)))
+  return Math.max(2, [1, 2, 3, 4, 5, 6, 8, 10].map((k) => k * p).find((x) => x >= n) ?? n)
+}
+
+/** Stacked bars per day. Hover or tap a day for its numbers. `line` = the usual level. */
+function DayBars({ title, days, series, line, mark, note, onOpen }: {
+  title: string; days: string[]; series: { name: string; color: string; values: number[] }[]
+  line?: number; mark?: string; note?: (d: string) => string; onOpen?: (d: string) => void
+}) {
+  const [at, setAt] = useState<number | null>(null)
+  const totals = days.map((_, i) => sum(series.map((s) => s.values[i])))
+  const max = niceMax(Math.max(...totals, line ?? 0))
+  const few = days.length <= 7
+  const i = at != null && at < days.length ? at : null
+  if (!totals.some((t) => t > 0)) return null
+  return (
+    <Card>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+        <h3 className="font-bold text-ae-blue">{title}</h3>
+        <span className="flex flex-wrap items-center gap-x-3 text-xs text-stone-600">
+          {series.length > 1 && series.map((s) => <span key={s.name} className="flex items-center gap-1"><Dot c={s.color} />{s.name}</span>)}
+          {line != null && <span className="flex items-center gap-1"><span className="w-4 border-t-2 border-dashed border-stone-500" />Usual {n0(line)}</span>}
+        </span>
+      </div>
+      <div className="mt-1 min-h-5 text-xs text-stone-700">
+        {i != null && <>
+          <b>{dayLabel(days[i], { weekday: true })}</b>: {series.length > 1 ? series.map((s) => `${s.name} ${n0(s.values[i])}`).join(' · ') : n0(totals[i])}{note?.(days[i]) && ` · ${note(days[i])}`}
+          {onOpen && <button type="button" className="ml-2 font-semibold text-ae-blue underline" onClick={() => onOpen(days[i])}>Open day</button>}
+        </>}
+      </div>
+      <div className="mt-4 flex gap-2">
+        <div className="relative h-36 w-9 text-right text-[10px] text-stone-500">
+          {[0, 0.5, 1].map((f) => <span key={f} className="absolute right-0 translate-y-1/2 tabular-nums" style={{ bottom: `${f * 100}%` }}>{fmtN(max * f)}</span>)}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="relative h-36">
+            {[0.5, 1].map((f) => <div key={f} className="absolute inset-x-0 border-t border-stone-200" style={{ bottom: `${f * 100}%` }} />)}
+            <div className="absolute inset-0 flex items-end gap-[2px] border-b border-stone-400">
+              {days.map((d, n) => (
+                <button key={d} type="button" aria-label={`${dayLabel(d)}: ${series.map((s) => `${s.name} ${n0(s.values[n])}`).join(', ')}`}
+                  className={`relative flex h-full min-w-0 flex-1 items-end justify-center ${i === n ? 'bg-stone-100' : ''}`} onMouseEnter={() => setAt(n)} onFocus={() => setAt(n)} onClick={() => setAt(n)}>
+                  {few && totals[n] > 0 && <span className={`absolute z-10 rounded bg-white/90 px-0.5 text-[11px] leading-none tabular-nums text-stone-800 ${d === mark ? 'font-bold' : ''}`} style={{ bottom: `calc(${(totals[n] / max) * 100}% + 2px)` }}>{n0(totals[n])}</span>}
+                  <span className="flex w-full max-w-10 flex-col-reverse gap-[2px] overflow-hidden rounded-t" style={{ height: `${(totals[n] / max) * 100}%`, minHeight: totals[n] ? 2 : 0 }}>
+                    {series.map((s) => s.values[n] > 0 && <span key={s.name} style={{ flex: `${s.values[n]} 0 0px`, background: s.color }} />)}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {line != null && <div className="pointer-events-none absolute inset-x-0 border-t-2 border-dashed border-stone-500" style={{ bottom: `${(line / max) * 100}%` }} />}
+          </div>
+          <div className="mt-1 flex gap-[2px] text-[10px] text-stone-600">
+            {days.map((d, n) => <span key={d} className={`min-w-0 flex-1 whitespace-nowrap text-center ${d === mark ? 'font-bold text-stone-900' : ''}`}>{few ? dayLabel(d, {}) : n % 5 === 0 ? Number(d.slice(8)) : ''}</span>)}
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+/** The packing plan as one bar, then the products that were not done. */
+function PlanBar({ plan, notDone }: { plan: PlanSplit; notDone: [string, PlanSplit][] }) {
+  const parts = [
+    { name: 'On time', n: plan.onTime, c: '#15803d' }, { name: 'Late', n: plan.late, c: '#86c99b' }, { name: 'Missed', n: plan.missed, c: '#c62828' },
+    { name: 'Cancelled', n: plan.cancelled, c: '#78716c' }, { name: 'To do', n: plan.todo, c: '#d6d3d1' },
+  ].filter((x) => Math.round(x.n) > 0)
+  if (!parts.length) return null
+  return (
+    <Card>
+      <div className="flex items-baseline justify-between"><h3 className="font-bold text-ae-blue">Packing plan</h3><Sub>{n0(plan.planned)} units planned</Sub></div>
+      <div className="mt-3 flex h-6 gap-[2px] overflow-hidden rounded">
+        {parts.map((x) => <div key={x.name} title={`${x.name}: ${n0(x.n)}`} style={{ flex: `${x.n} 0 0px`, minWidth: 3, background: x.c }} />)}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        {parts.map((x) => <span key={x.name} className="flex items-center gap-1.5"><Dot c={x.c} />{x.name} <b>{n0(x.n)}</b></span>)}
+      </div>
+      {notDone.length > 0 && (
+        <div className="mt-3 border-t border-stone-200 pt-2">
+          <div className="text-xs font-semibold text-stone-600">Not done</div>
+          <ul className="mt-1 space-y-1 text-sm">
+            {notDone.slice(0, 5).map(([n, x]) => (
+              <li key={n} className="flex justify-between gap-3"><span>{n}</span><span className="whitespace-nowrap">{[Math.round(x.missed) > 0 && `${n0(x.missed)} missed`, Math.round(x.cancelled) > 0 && `${n0(x.cancelled)} cancelled`].filter(Boolean).join(' · ')}</span></li>
+            ))}
+          </ul>
+          {notDone.length > 5 && <div className="mt-1 text-xs text-stone-500">+{notDone.length - 5} more in Excel (Plan)</div>}
+        </div>
+      )}
+    </Card>
   )
 }
 
@@ -542,36 +567,5 @@ function Tile({ label, value, extra }: { label: string; value: string; extra?: R
       <div className="text-xl font-bold text-ae-blue">{value}</div>
       {extra}
     </Card>
-  )
-}
-
-type ProductRow = { key: string; name: string; sku: string; size: number | null; units: number; kg: number; batches: Set<string>; outs: OutRow[] }
-
-/** One line per product and pack size, in units. */
-function ProductTable({ byProduct, big }: { byProduct: ProductRow[]; big?: boolean }) {
-  return (
-    <div className="overflow-x-auto">
-      {byProduct.length ? (
-        <table className="w-full text-sm">
-          <thead><tr className="border-b border-stone-200 text-left text-xs text-stone-500">
-            <th className="px-4 py-2">Product</th><th className="px-2 py-2 text-right">Units</th><th className="px-2 py-2 text-right">kg</th><th className="hidden px-2 py-2 text-right sm:table-cell">Batches</th><th className="hidden px-4 py-2 text-right sm:table-cell">Loss</th>
-          </tr></thead>
-          <tbody className="divide-y divide-stone-100">
-            {byProduct.map((r) => {
-              const l = lossPct(r.outs)
-              return (
-                <tr key={r.key}>
-                  <td className="px-4 py-2"><div className="font-semibold">{r.name}{r.size != null && <span className="whitespace-nowrap"> {sizeText(Number(r.size))}</span>}</div><div className="font-mono text-xs text-stone-500">{r.sku}</div></td>
-                  <td className={`px-2 py-2 text-right font-bold text-ae-blue ${big ? 'text-xl' : ''}`}>{fmtN(r.units)}</td>
-                  <td className="px-2 py-2 text-right">{Math.round(r.kg * 10) / 10}</td>
-                  <td className="hidden px-2 py-2 text-right sm:table-cell">{r.batches.size}</td>
-                  <td className="hidden px-4 py-2 text-right sm:table-cell">{l == null ? '—' : `${l.toFixed(1)}%`}</td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      ) : <p className="p-4 text-sm text-stone-500">{big ? 'Nothing filled on this day.' : 'Nothing filled in this period.'}</p>}
-    </div>
   )
 }

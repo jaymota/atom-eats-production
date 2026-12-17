@@ -1,6 +1,6 @@
 // The report rules agreed with Jay on 17 Dec 2026.
 import { describe, expect, it } from 'vitest'
-import { bySize, cancelCode, fillJobs, lossOf, madeOf, packing, planOf, type FillOut, type RBatch } from '../src/lib/report'
+import { bySize, cancelCode, fillJobs, flowsOf, lossOf, madeOf, packing, planOf, type FillOut, type RBatch } from '../src/lib/report'
 
 const T = '2026-12-17'
 const B = (x: Partial<RBatch>): RBatch => ({
@@ -74,4 +74,15 @@ it('loss: made minus filled minus bulk', () => {
   const l = lossOf(B({ outputs: [O('2026-12-16', 80)], lots: [{ moves: [{ kg: 0.3, kind: 'in' }] }] }))!
   expect(l.in - l.out).toBeCloseTo(0.3)
   expect(lossOf(B({ maker: { name: 'M' }, made_kg: null, outputs: [O('2026-12-16', 80)] }))).toBeNull()
+})
+
+it('four groups: made and packed, at Atom and at a manufacturer', () => {
+  const M = { name: 'M' }, product = { name: 'P', sku: 'P' }
+  const out = (units: number, batch: object, x = {}) => ({ ...O('2026-12-16', units), ...x, batch: { grammage_g: 30, made_kg: null, maker: null, product, ...batch } })
+  const lines = flowsOf(
+    [B({}), B({ maker: M, made_kg: 6 }), B({ from_lot: 'l', made_kg: 3 }), B({ stage: 'cancelled', made_kg: 9 })],
+    [out(90, { made_kg: 3 }), out(150, { made_kg: 6, maker: M }), out(70, { made_kg: 3, lot: { maker: M } }), out(500, { maker: M }), out(10, {}, { input_kg: 0.6 })],
+  )
+  const tot = (f: string) => Math.round(lines.filter((l) => l.flow === f).reduce((s, l) => s + l.units, 0))
+  expect([tot('packedAtom'), tot('madeAtom'), tot('madeMaker'), tot('packedMaker')]).toEqual([320, 120, 700, 500])
 })
